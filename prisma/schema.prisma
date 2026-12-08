@@ -1,0 +1,199 @@
+
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ==========================================
+// ROLES Y ENUMS ESTÁNDAR FHIR
+// ==========================================
+
+enum UserRole {
+  OWNER       // Dueño de mascota (MVP Diciembre)
+  VET_CLINIC  // Clínica Veterinaria (Expansión Enero)
+  SUPERADMIN  // Administrador Global (Expansión Enero)
+}
+
+enum AdministrativeGender {
+  male
+  female
+  other
+  unknown
+}
+
+enum ImmunizationStatus {
+  completed
+  entered_in_error
+  not_done
+}
+
+enum ObservationStatus {
+  registered
+  preliminary
+  final
+  amended
+}
+
+enum ReminderSourceType {
+  IMMUNIZATION
+  OBSERVATION
+  NUTRITION
+  CUSTOM
+}
+
+enum ReminderChannel {
+  EMAIL
+  IN_APP
+}
+
+enum ReminderStatus {
+  PENDING
+  SENT
+  COMPLETED
+}
+
+// ==========================================
+// 1. USUARIOS (Equivalente a RelatedPerson / Practitioner)
+// ==========================================
+
+model User {
+  id        String   @id @default(uuid()) @db.Uuid
+  email     String   @unique
+  fullName  String?  @map("full_name")
+  role      UserRole @default(OWNER)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  patients  Patient[] // Mascotas a su cargo
+
+  @@map("users")
+}
+
+// ==========================================
+// 2. RECURSO FHIR: PATIENT (Mascota)
+// ==========================================
+
+model Patient {
+  id        String               @id @default(uuid()) @db.Uuid
+  ownerId   String               @map("owner_id") @db.Uuid
+  active    Boolean              @default(true)
+  name      String               // FHIR HumanName (text)
+  gender    AdministrativeGender @default(unknown)
+  birthDate DateTime?            @map("birth_date") @db.Date
+  
+  // Extensión FHIR Veterinaria (Patient.animal)
+  species   String               // Ej. Canis lupus familiaris (Perro), Felis catus (Gato)
+  breed     String?              // Raza
+  photoUrl  String?              @map("photo_url")
+  
+  createdAt DateTime             @default(now()) @map("created_at")
+  updatedAt DateTime             @updatedAt @map("updated_at")
+
+  owner          User            @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  immunizations  Immunization[]
+  observations   Observation[]
+  nutritionPlans NutritionPlan[]
+  reminders      Reminder[]
+
+  @@index([ownerId])
+  @@map("patients")
+}
+
+// ==========================================
+// 3. RECURSO FHIR: IMMUNIZATION (Vacunas y Desparasitación)
+// ==========================================
+
+model Immunization {
+  id                 String             @id @default(uuid()) @db.Uuid
+  patientId          String             @map("patient_id") @db.Uuid
+  status             ImmunizationStatus @default(completed)
+  
+  // Código o nombre de la vacuna/desparasitante (FHIR CodeableConcept)
+  vaccineCode        String             @map("vaccine_code") // Ej. "VACCINE: Antirrábica" o "DEWORMING: Drontal"
+  category           String             @default("VACCINE") // VACCINE | DEWORMING
+  occurrenceDateTime DateTime           @map("occurrence_date_time")
+  nextDueDate        DateTime?          @map("next_due_date") @db.Date // Protocolo de refuerzo
+  
+  lotNumber          String?            @map("lot_number") // Opcional: lote del biológico
+  note               String?            @db.Text
+  documentUrl        String?            @map("document_url") // Comprobante en Supabase Storage
+  createdAt          DateTime           @default(now()) @map("created_at")
+
+  patient Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@index([patientId, occurrenceDateTime])
+  @@map("immunizations")
+}
+
+// ==========================================
+// 4. RECURSO FHIR: OBSERVATION (Peso, Signos Vitales y Visitas)
+// ==========================================
+
+model Observation {
+  id                String            @id @default(uuid()) @db.Uuid
+  patientId         String            @map("patient_id") @db.Uuid
+  status            ObservationStatus @default(final)
+  
+  // Tipo de observación (FHIR CodeableConcept)
+  code              String            // Ej. "BODY_WEIGHT", "VET_VISIT", "TEMPERATURE"
+  display           String            // Ej. "Control de Peso" o "Consulta General"
+  effectiveDateTime DateTime          @map("effective_date_time")
+  
+  // FHIR Quantity (Ideal para historial de peso en kg)
+  valueQuantity     Float?            @map("value_quantity")
+  valueUnit         String?           @map("value_unit") // Ej. "kg", "°C"
+  
+  note              String?           @db.Text
+  documentUrl       String?           @map("document_url") // Receta o estudio en Supabase Storage
+  createdAt         DateTime          @default(now()) @map("created_at")
+
+  patient Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@index([patientId, effectiveDateTime])
+  @@map("observations")
+}
+
+// ==========================================
+// 5. SOPORTE MVP: NUTRICIÓN Y RECORDATORIOS
+// ==========================================
+
+model NutritionPlan {
+  id           String   @id @default(uuid()) @db.Uuid
+  patientId    String   @map("patient_id") @db.Uuid
+  foodName     String   @map("food_name")
+  portionSize  String   @map("portion_size")
+  feedingTimes String   @map("feeding_times")
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  patient Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@index([patientId])
+  @@map("nutrition_plans")
+}
+
+model Reminder {
+  id          String             @id @default(uuid()) @db.Uuid
+  patientId   String             @map("patient_id") @db.Uuid
+  sourceType  ReminderSourceType @map("source_type")
+  referenceId String?            @map("reference_id") @db.Uuid
+  title       String
+  scheduledAt DateTime           @map("scheduled_at")
+  channel     ReminderChannel    @default(EMAIL)
+  status      ReminderStatus     @default(PENDING)
+  createdAt   DateTime           @default(now()) @map("created_at")
+
+  patient Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@index([patientId, scheduledAt])
+  @@map("reminders")
+}
+
+
